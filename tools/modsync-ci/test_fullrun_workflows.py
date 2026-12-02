@@ -30,6 +30,17 @@ class WorkflowGraph(unittest.TestCase):
                         self.assertTrue((ROOT / action[2:] / "action.yml").is_file())
                     for tool in re.findall(r"tools/modsync-ci/[A-Za-z0-9_-]+\.py", step.get("run", "")):
                         self.assertTrue((ROOT / tool).is_file(), tool)
+    def test_every_installation_plan_runs_and_requires_the_patcher_comparison(self):
+        # A single-route dispatch still runs all three backends, so it must still be
+        # compared against the packaged lane rather than pass as "unverified".
+        main = yaml.load((ROOT / ".github/workflows/fullrun.yml").read_text(), Loader=yaml.BaseLoader)
+        comparison = main["jobs"]["comparison"]
+        self.assertNotIn("modes", comparison["if"])
+        self.assertEqual(comparison["with"]["modes"], "${{ needs.plan.outputs.modes }}")
+        required = main["jobs"]["result"]["steps"][1]["env"]["REQUIRE_COMPARISON"]
+        self.assertNotIn("modes", required)
+        self.assertIn("install", required)
+
     def test_matrix_has_no_fail_fast_and_honest_final_collector(self):
         main = yaml.load((ROOT / ".github/workflows/fullrun.yml").read_text(), Loader=yaml.BaseLoader)
         self.assertEqual(main["jobs"]["install"]["strategy"]["fail-fast"], "false")
@@ -72,13 +83,13 @@ class WorkflowGraph(unittest.TestCase):
         for event, requested, write, base, expected, profile, download, writer in (
                 ("push", "", False, "feature", "check", "quick", "cache-first", False),
                 ("pull_request", "", True, "feature", "full", "full", "cache-first", True),
-                ("pull_request", "", True, "main", "full", "exhaustive", "refresh", True),
+                ("pull_request", "", True, "main", "full", "exhaustive", "sample", True),
                 ("workflow_dispatch", "full", False, "feature", "full", "minimal", "cache-first", False),
                 ("workflow_dispatch", "games", True, "feature", "games", "minimal", "cache-first", True),
                 ("workflow_dispatch", "install", True, "feature", "install", "minimal", "cache-first", False),
                 ("workflow_dispatch", "check", True, "feature", "check", "minimal", "cache-first", False),
                 ("workflow_dispatch", "retain-inputs", True, "feature", "retain-inputs", "minimal", "cache-first", False)):
-            repository = "kolto-labs/ModSync.rs"
+            repository = "bodencrouch/ModSync.rs"
             context = {"github.event_name": event, "github.repository": repository,
                        "github.event.pull_request.head.repo.full_name": repository,
                        "inputs.operation": requested, "inputs.write_cache": write,
@@ -117,7 +128,7 @@ class WorkflowGraph(unittest.TestCase):
                      {"labels": [{"name": "release-candidate"}]}):
             policy = fullrun_contract.workflow_policy("pull_request", {"pull_request": pull},
                                                      requested_profile="minimal", requested_download="cache-first")
-            self.assertEqual((policy["install_profile"], policy["download_mode"]), ("exhaustive", "refresh"))
+            self.assertEqual((policy["install_profile"], policy["download_mode"]), ("exhaustive", "sample"))
         with self.assertRaises(ValueError):
             fullrun_contract.plan(config, config["repository"], "a" * 40, operation="full",
                                   event="pull_request", trusted_pull_request=False)
@@ -152,7 +163,7 @@ class WorkflowGraph(unittest.TestCase):
         script = "\n".join(key["run"].splitlines()[1:-1])
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / "outputs"
-            env = {"GITHUB_REPOSITORY": "kolto-labs/ModSync.rs", "GITHUB_REF": "refs/pull/95/merge",
+            env = {"GITHUB_REPOSITORY": "bodencrouch/ModSync.rs", "GITHUB_REF": "refs/pull/95/merge",
                    "REQUESTED_GAMES": '["k1","k2"]', "GITHUB_OUTPUT": str(path)}
             with mock.patch.dict(os.environ, env, clear=True), mock.patch.object(fullrun_stage, "native_k1_scope", return_value=True):
                 exec(compile(script, "<archive cache identity>", "exec"), {})

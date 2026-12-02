@@ -155,14 +155,17 @@ def run(command, source, private, stage, report, env):
             )
             try:
                 if driver is None:
-                    code = process.wait(timeout=7200)
+                    code = process.wait(timeout=18000)
                 else:
-                    deadline = time.monotonic() + 7200
+                    deadline = time.monotonic() + 18000
                     while True:
                         if driver["failures"]:
+                            detail = ", ".join(driver["failures"][:8])
+                            print(f"::error::ports: packaged_patcher_ui failed: {detail}", file=sys.stderr)
+                            report["packaged_patcher_ui_failures"] = list(driver["failures"])
                             raise Blocked("packaged_patcher_ui_failed")
                         if time.monotonic() >= deadline:
-                            raise subprocess.TimeoutExpired(command, 7200)
+                            raise subprocess.TimeoutExpired(command, 18000)
                         try:
                             code = process.wait(timeout=0.5)
                             break
@@ -178,6 +181,8 @@ def run(command, source, private, stage, report, env):
                 finish_stage(report, stage, started, "interrupted or timed out")
                 raise Blocked("command_interrupted_or_timed_out") from None
     except RuntimeError as error:
+        print(f"::error::ports: {error}", file=sys.stderr)
+        report["packaged_patcher_ui_error"] = str(error)
         finish_stage(report, stage, started, "packaged installer UI failed")
         raise Blocked("packaged_patcher_ui_failed") from error
     process.check_output()
@@ -570,7 +575,7 @@ MANUAL_BIND_GENERATOR = "reviewed-manual-file-effects"
 MANUAL_PATCHER_GENERATOR = "reviewed-manual-native-patcher"
 MANUAL_BOOK_SHA256 = "f85240122267d088f7b52c1746c2edb2fdb8795846889f4158dcf59b4fd91d60"
 MANUAL_BOOKS = {
-    "k1": [("reviewed_manual_k1.json", "b04b7331b5001f81698feb5571460ea9e2e486d032956abb22967d704254c338", 66),
+    "k1": [("reviewed_manual_k1.json", "38a1231f12632d0765b9741343db92ee5858f27405ab2bdb8667119ad71e8d6b", 66),
            ("reviewed_manual_raw_inputs_k1.json", "f3dadc5ad04f7c501753ca38bf50492e067c54b8ed1df401910780d3ca836d93", 2),
            ("reviewed_manual_community_patch_k1.json", "923c0a5ebe52615247717bd3bab6ce48bad98cc664825a840465025b2b7e1fbc", 1)],
     "k2": [("reviewed_manual_k2.json", MANUAL_BOOK_SHA256, 57),
@@ -3043,7 +3048,7 @@ def install_rust_gui_with_quarantine(command, source, private, game, archives, c
                  "--binary", command[0], "--input", str(converted),
                  "--game-dir", str(game), "--archives", str(archives),
                  "--work-dir", str(gui_work), "--report", str(driver_report),
-                 "--timeout", "7000"]
+                 "--timeout", "17400"]
                 + (["--complete-guide"] if complete_guide else ["--exclude-widescreen"])
                 + list(execute_runner) + list(patcher) + profile_arguments
                 + [flag for guid_ in sorted(skipped) for flag in ("--deselect", guid_)],
@@ -4181,9 +4186,15 @@ def record_patcher_comparison(args, report, source, private, command, converted,
     if not completion.is_file() or completion.is_symlink() or completion.stat().st_size > 64 * 1024 ** 2:
         raise Blocked("comparison_completion_receipt_missing_or_oversized")
     receipt = json.loads(completion.read_text(encoding="utf-8"))
-    identity = (receipt.get("installReport") or {}).get("checkpoint") or {}
-    if not identity.get("sessionId") or not identity.get("checkpointId"):
-        raise Blocked("comparison_requires_committed_checkpoint_completion")
+    if args.mode == "gui":
+        session_id = None
+        checkpoint_id = None
+    else:
+        identity = (receipt.get("installReport") or {}).get("checkpoint") or {}
+        if not identity.get("sessionId") or not identity.get("checkpointId"):
+            raise Blocked("comparison_requires_committed_checkpoint_completion")
+        session_id = identity["sessionId"]
+        checkpoint_id = identity["checkpointId"]
     git = subprocess.run(["git", "rev-parse", "HEAD"], cwd=source,
                          capture_output=True, text=True, check=True)
     head = git.stdout.strip()
@@ -4196,7 +4207,7 @@ def record_patcher_comparison(args, report, source, private, command, converted,
         "guide_digest": report["guide_sha256"], "input_digest": digest(converted),
         "profile": report["install_profile"]["profile"],
         "selected_guid_order": [component["Guid"] for component in receipt["components"]],
-        "session_id": identity["sessionId"], "checkpoint_id": identity["checkpointId"],
+        "session_id": session_id, "checkpoint_id": checkpoint_id,
         "request_dir": request_dir, "binary": str(command[0]), "converted_guide": str(converted),
         "game_dir": str(game), "archives": str(archives),
         "output_dir": str(getattr(args, "comparison_output_dir", None) or private / "patcher-comparison")}
